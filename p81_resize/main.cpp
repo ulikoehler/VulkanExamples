@@ -237,11 +237,15 @@ struct Gpu {
     vk::DescriptorSet dset;
     vk::UniquePipelineLayout pipeLayout;
     vk::UniquePipeline pResample, pPack;
+    // phys-device maxStorageBufferRange — every SSBO is bound whole,
+    // so this is the per-buffer ceiling (validation error past it).
+    vk::DeviceSize maxSSBO = 0;
 
     void init() {
         v.createInstance({});
         v.pickPhysicalDevice();
         v.createDevice();
+        maxSSBO = v.phys.getProperties().limits.maxStorageBufferRange;
         std::vector<vk::DescriptorSetLayoutBinding> binds;
         for (uint32_t i = 0; i < 4; ++i)
             binds.push_back({i, vk::DescriptorType::eStorageBuffer, 1,
@@ -345,6 +349,24 @@ static bool gpuResize(Gpu& g, const Img& in, Img& out,
 
     // input goes up packed (no RGBA expansion); round up to word size
     size_t inBytes = size_t(in.W) * in.H * in.nComp;
+    size_t outBytes = size_t(out.W) * out.H * out.nComp;
+    // Pre-flight: every SSBO is bound whole, so each must fit
+    // maxStorageBufferRange — past that the descriptor write is a
+    // validation error (device loss), not a clean failure.
+    const uint64_t need = std::max<uint64_t>({
+        uint64_t((inBytes + 3) & ~size_t(3)),
+        uint64_t(ax.bounds.size()) * 4, uint64_t(ay.bounds.size()) * 4,
+        uint64_t(ax.coefs.size()) * 4,  uint64_t(ay.coefs.size()) * 4,
+        uint64_t(out.W) * in.H * 4,     // H-pass temp: out_w × in_h
+        uint64_t(out.W) * out.H * 4,    // V-pass output RGBA
+        uint64_t((outBytes + 3) & ~size_t(3)),
+    });
+    if (need > g.maxSSBO) {
+        fprintf(stderr,
+            "resize buffers need %llu B > %llu B device limit\n",
+            (unsigned long long)need, (unsigned long long)g.maxSSBO);
+        return false;
+    }
     auto inBuf = g.ssbo((inBytes + 3) & ~size_t(3), true);
     memcpy(inBuf.mapped, in.px.data(), inBytes);
     auto bndX = g.ssbo(ax.bounds.size() * 4, true);
@@ -359,7 +381,6 @@ static bool gpuResize(Gpu& g, const Img& in, Img& out,
     t0 = clk::now();
     auto tmpBuf = g.ssbo(size_t(out.W) * in.H * 4);
     auto outRgba = g.ssbo(size_t(out.W) * out.H * 4);
-    size_t outBytes = size_t(out.W) * out.H * out.nComp;
     auto packBuf = g.ssbo((outBytes + 3) & ~size_t(3), true, true);
     gTimes.alloc = std::chrono::duration<double>(clk::now() - t0).count();
     t0 = clk::now();

@@ -461,7 +461,11 @@ struct FrameGpu {
 
 static FrameGpu packComps(const Jpg& j, int smin = 8) {
     FrameGpu f{};
-    uint32_t coefOf = 0, planeOf = 0;
+    // u64 accumulators: bw*bh*64 overflows i32 for max-size JPEGs.
+    // Published totals saturate at INT32_MAX — any image that large
+    // fails the buffer pre-flight in main anyway, so the saturated
+    // value only needs to stay "huge", not exact.
+    uint64_t coefOf = 0, planeOf = 0, blocks = 0;
     for (int i = 0; i < 4; ++i) {
         const Comp& c = j.comps[i];
         // jdmaster: double the per-comp IDCT scale while the sampling
@@ -482,20 +486,21 @@ static FrameGpu packComps(const Jpg& j, int smin = 8) {
         f.comps[i][6] = c.tq;
         f.comps[i][7] = 0;
         f.comps[i][8] = 0;
-        f.comps[i][9] = int32_t(coefOf);
-        f.comps[i][10] = int32_t(planeOf);
+        f.comps[i][9] = int32_t(std::min<uint64_t>(coefOf, INT32_MAX));
+        f.comps[i][10] = int32_t(std::min<uint64_t>(planeOf, INT32_MAX));
         f.comps[i][11] = c.wib;
         f.comps[i][12] = c.hib;
         f.comps[i][13] = i < j.nComp ? ss : 8;
         if (i < j.nComp) {
-            coefOf += uint32_t(c.bw) * c.bh * 32;      // 64 coefs / 2 per word
+            coefOf += uint64_t(c.bw) * c.bh * 32;      // 64 coefs / 2 per word
             // plane: ss<=2 word-per-sample, else byte-per-sample
             int64_t px = int64_t(c.bw * ss) * (c.bh * ss);
-            planeOf += uint32_t(ss <= 2 ? px * 4 : px);
+            planeOf += uint64_t(ss <= 2 ? px * 4 : px);
         }
-        f.totalBlocks += c.bw * c.bh;
+        blocks += uint64_t(c.bw) * c.bh;
     }
-    f.planeWords = int32_t(planeOf / 4);
+    f.totalBlocks = int32_t(std::min<uint64_t>(blocks, INT32_MAX));
+    f.planeWords = int32_t(std::min<uint64_t>(planeOf / 4, INT32_MAX));
     return f;
 }
 
@@ -1511,11 +1516,15 @@ struct Gpu {
     vk::DescriptorSet dset;
     vk::UniquePipelineLayout pipeLayout;
     vk::UniquePipeline pEntropy, pRecon, pUpsample;
+    // phys-device maxStorageBufferRange — every SSBO below is bound
+    // with range = its full size, so this is the per-buffer ceiling.
+    vk::DeviceSize maxSSBO = 0;
 
     void init() {
         v.createInstance({});
         v.pickPhysicalDevice();
         v.createDevice();
+        maxSSBO = v.phys.getProperties().limits.maxStorageBufferRange;
         std::vector<vk::DescriptorSetLayoutBinding> binds;
         for (uint32_t i = 0; i < 9; ++i)
             binds.push_back({i,
@@ -1674,7 +1683,9 @@ int main(int argc, char** argv) {
     }
     const std::string inPath = pos[0];
 
-    if (cpuMode) {
+    // libjpeg decode honoring --scale/--crop/--orient — shared by
+    // --cpu and the oversize GPU fallback.
+    auto runCpu = [&]() -> int {
         // need the parsed header for --orient auto's EXIF value
         int o2 = 1;
         if (orientArg != "none") {
@@ -1692,20 +1703,18 @@ int main(int argc, char** argv) {
         int cw2 = cropW < 0 ? oW2 : std::min(cropW, oW2 - cx2);
         int ch2 = cropW < 0 ? oH2 : std::min(cropH, oH2 - cy2);
         RgbImg t = cropOrientRgb(r.rgb, r.W, r.H, o2, cx2, cy2, cw2, ch2);
-        savePpm(pos[1].c_str(), [&] {
-            static std::vector<uint8_t> rgba;
-            rgba.resize(size_t(t.W) * t.H * 4);
-            for (size_t i = 0; i < size_t(t.W) * t.H; ++i) {
-                rgba[i * 4] = t.px[i * 3];
-                rgba[i * 4 + 1] = t.px[i * 3 + 1];
-                rgba[i * 4 + 2] = t.px[i * 3 + 2];
-                rgba[i * 4 + 3] = 255;
-            }
-            return rgba.data();
-        }(), t.W, t.H);
+        std::vector<uint8_t> rgba(size_t(t.W) * t.H * 4);
+        for (size_t i = 0; i < size_t(t.W) * t.H; ++i) {
+            rgba[i * 4] = t.px[i * 3];
+            rgba[i * 4 + 1] = t.px[i * 3 + 1];
+            rgba[i * 4 + 2] = t.px[i * 3 + 2];
+            rgba[i * 4 + 3] = 255;
+        }
+        savePpm(pos[1].c_str(), rgba.data(), t.W, t.H);
         printf("cpu: wrote %s (%dx%d)\n", pos[1].c_str(), t.W, t.H);
         return 0;
-    }
+    };
+    if (cpuMode) return runCpu();
 
     // ---- parse on host ----
     Jpg j;
@@ -1841,6 +1850,37 @@ int main(int argc, char** argv) {
         return needsSurvey(sc) && scanMode(sc) == 4;
     };
     uint32_t nSurveyed = 0, nDeferred = 0;
+
+    // ---- upload ----
+    Gpu g;
+    g.init();
+
+    // Pre-flight: every SSBO is bound whole, so each must fit
+    // maxStorageBufferRange — past that the descriptor write is a
+    // validation error (device loss), not a clean failure. This first
+    // check covers the dominant buffers BEFORE the expensive DRI=0
+    // surveys run; the chunk/state tables are re-checked after them.
+    // Oversized frames decode on the CPU (libjpeg) instead.
+    auto overLimit = [&](uint64_t need) -> int {
+        fprintf(stderr,
+            "decode buffers need %llu B > %llu B device limit — "
+            "falling back to CPU\n",
+            (unsigned long long)need,
+            (unsigned long long)g.maxSSBO);
+        if (pos.size() >= 2) return runCpu();
+        fprintf(stderr, "no output path — cannot fall back\n");
+        return 1;
+    };
+    const uint64_t needA = std::max<uint64_t>({
+        uint64_t((j.data.size() + 3) & ~size_t(3)),  // scan data
+        uint64_t(fg.totalBlocks) * 128,              // coefficients
+        uint64_t(fg.planeWords) * 4,                 // sample planes
+        uint64_t(fW) * fH * 4,                       // RGBA output
+        uint64_t(nScans + 1) * kTabWords * 4,
+        uint64_t(nScans) * kFLutWords * 4,
+    });
+    if (needA > g.maxSSBO) return overLimit(needA);
+
     {
         SurvCoef noCoef{};
         for (auto& sc : j.scans) {
@@ -1854,15 +1894,6 @@ int main(int argc, char** argv) {
             nSurveyed++;
         }
     }
-
-    // ---- upload ----
-    Gpu g;
-    g.init();
-
-    // ---- one-time upload: scan data, chunk grid, state slots, tables ----
-    // Whole file as scan buffer: interval byteStarts are file-absolute.
-    auto scanBuf = g.ssbo((j.data.size() + 3) & ~3u, true);
-    memcpy(scanBuf.mapped, j.data.data(), j.data.size());
 
     const uint32_t kChunkMcus = 2048;
 
@@ -1912,6 +1943,20 @@ int main(int argc, char** argv) {
             }
         totalSlots += nIv * nGen;
     }
+
+    // Pre-flight: the chunk table and per-interval state slots —
+    // their sizes only exist once the surveys have run.
+    const uint64_t needB = std::max<uint64_t>({
+        uint64_t(ckAll.size()) * 4,
+        uint64_t(totalSlots) * 48,   // 12 words per slot
+    });
+    if (needB > g.maxSSBO) return overLimit(needB);
+
+    // ---- one-time upload: scan data, chunk grid, state slots, tables ----
+    // Whole file as scan buffer: interval byteStarts are file-absolute.
+    auto scanBuf = g.ssbo((j.data.size() + 3) & ~3u, true);
+    memcpy(scanBuf.mapped, j.data.data(), j.data.size());
+
     auto ivBuf = g.ssbo(ckAll.size() * 4, true);
     memcpy(ivBuf.mapped, ckAll.data(), ckAll.size() * 4);
     auto stBuf = g.ssbo(size_t(totalSlots) * 12 * 4, true);

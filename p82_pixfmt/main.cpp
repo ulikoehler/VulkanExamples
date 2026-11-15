@@ -280,6 +280,9 @@ struct Gpu {
     vk::DescriptorSet dset;
     vk::UniquePipelineLayout pipeLayout;
     vk::UniquePipeline pipe;
+    // phys-device maxStorageBufferRange — every SSBO is bound whole,
+    // so this is the per-buffer ceiling (validation error past it).
+    vk::DeviceSize maxSSBO = 0;
 
     void init() {
         v.createInstance({});
@@ -290,6 +293,7 @@ struct Gpu {
         f2.features.shaderInt64 = VK_TRUE;
         f2.features.shaderFloat64 = VK_TRUE;
         v.createDevice({}, &f2);
+        maxSSBO = v.phys.getProperties().limits.maxStorageBufferRange;
         std::vector<vk::DescriptorSetLayoutBinding> binds;
         for (uint32_t i = 0; i < 4; ++i)
             binds.push_back({i, vk::DescriptorType::eStorageBuffer, 1,
@@ -357,6 +361,20 @@ static bool gpuConvert(Gpu& g, const Img& in, Img& out, const ConvDef& cd,
     auto t0 = clk::now();
     size_t inBytes = size_t(in.W) * in.H * in.nComp;
     size_t outBytes = size_t(in.W) * in.H * cd.outC;
+    // Pre-flight: every SSBO is bound whole, so each must fit
+    // maxStorageBufferRange — past that the descriptor write is a
+    // validation error (device loss), not a clean failure.
+    const uint64_t need = std::max<uint64_t>({
+        uint64_t((inBytes + 3) & ~size_t(3)),
+        uint64_t((outBytes + 3) & ~size_t(3)),
+        uint64_t(12 * 256 * 4),
+    });
+    if (need > g.maxSSBO) {
+        fprintf(stderr,
+            "convert buffers need %llu B > %llu B device limit\n",
+            (unsigned long long)need, (unsigned long long)g.maxSSBO);
+        return false;
+    }
     auto mkbuf = [&](vk::DeviceSize sz, bool map, bool cached) {
         auto props = vk::MemoryPropertyFlagBits::eHostVisible |
                      vk::MemoryPropertyFlagBits::eHostCoherent;
