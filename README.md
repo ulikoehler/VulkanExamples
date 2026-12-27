@@ -166,6 +166,30 @@ Windowed examples (`p12`, `p19`, `p20`, `p36`, `p46`) run under
 | 82 | `p82_pixfmt` | Pixel-format conversion in compute: rgb/rgba/bgr/gray/YCbCr/HSV both ways, one word per invocation, integer-mantissa exact rounding — bit-exact vs PIL convert | [How to convert pixel formats in a Vulkan compute shader — bit-exact vs Pillow](https://techoverflow.net/2026/11/03/how-to-convert-pixel-formats-in-a-vulkan-compute-shader-bit-exact-vs-pillow/) |
 | 83 | `p83_progjpegdec` | Progressive JPEG decode in compute: multi-scan spectral selection + successive approximation, EOBRUN, per-scan Huffman tables, restart-interval parallelism — bit-exact vs libjpeg | [How to decode progressive JPEG entirely on the GPU](https://techoverflow.net/2026/11/03/how-to-decode-progressive-jpeg-entirely-on-the-gpu/) |
 
+### GPU data-parallel algorithms
+
+| # | Example | What it demonstrates | Post |
+|---|---------|----------------------|------|
+| 84 | `p84_datakernels` | SoA column-kernel suite from the VolcanoPlot compute layer — see algorithm list below | [GPU data-parallel algorithms in Vulkan compute shaders](https://techoverflow.net/2026/12/28/gpu-data-parallel-algorithms-in-vulkan-compute-shaders/) |
+
+`p84_datakernels` bundles the generic data-parallel primitives that
+power VolcanoPlot's compute layer, each verified against a CPU
+reference (`./app`) and benchmarked (`./app --bench`):
+
+| Algorithm | What it does |
+|-----------|--------------|
+| `median5` | 5-point median despike, numpy-`reflect` edges, NaN-last ordering (f32) |
+| `rangeOp` | range blank (→ NaN) or clamp, NaN-preserving (f32) |
+| `reduce` | two-pass workgroup tree → {count,sum,min,max} over non-NaN (f32/f64) |
+| `scan` | 3-pass inclusive prefix sum — block Hillis–Steele + block offsets + apply (u32/f64) |
+| `compact` | mask → exclusive offsets → scatter kept rows |
+| `searchsorted` | per-query binary search, side = left/right (f64) |
+| `nearest` | lower_bound + 2-candidate scan, round-half-even ties (f64) |
+| `radixSort` | stable LSD radix sort, f64→order-preserving `uvec2` keys + u32 payloads, 8×8-bit passes (histogram + flat scan + stable scatter) |
+| `dedupKeepLast` | run flags → scan → per-run `atomicMax` → keep-mask (overlay-wins) |
+| `lmFit` | batched Levenberg–Marquardt, one workgroup per curve, fp64 soft-float transcendentals |
+| `bucketStats` | per-bucket {count,sum,min,max} via fp64 SSBO atomics (`VK_EXT_shader_atomic_float{,2}`) |
+
 ## Sample output
 
 | | | |
