@@ -171,6 +171,7 @@ Windowed examples (`p12`, `p19`, `p20`, `p36`, `p46`) run under
 | # | Example | What it demonstrates | Post |
 |---|---------|----------------------|------|
 | 84 | `p84_datakernels` | SoA column-kernel suite from the VolcanoPlot compute layer — see algorithm list below | [GPU data-parallel algorithms in Vulkan compute shaders](https://techoverflow.net/2026/12/28/gpu-data-parallel-algorithms-in-vulkan-compute-shaders/) |
+| 85 | `p85_lmfit` | Batched Levenberg–Marquardt: one workgroup per curve runs the whole LM loop on device (fp64 soft-float transcendentals, Cholesky on thread 0, Jacobian reuse) | [Levenberg–Marquardt in Vulkan compute shaders](https://techoverflow.net/2026/12/28/levenberg-marquardt-in-vulkan-compute-shaders-batched-curve-fitting-on-the-gpu/) |
 
 `p84_datakernels` bundles the generic data-parallel primitives that
 power VolcanoPlot's compute layer, each verified against a CPU
