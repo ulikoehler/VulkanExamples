@@ -1057,8 +1057,8 @@ layout(push_constant) uniform PC { uint m; uint p0; uint p1; uint p2; } pc;
 void main() {
     uint b = gl_GlobalInvocationID.x;
     if (b >= pc.m) return;
-    double pinf = unpackDouble2x32(uvec2(0u, 0x7FF00000u));
-    double ninf = unpackDouble2x32(uvec2(0u, 0xFFF00000u));
+    double pinf = packDouble2x32(uvec2(0u, 0x7FF00000u));
+    double ninf = packDouble2x32(uvec2(0u, 0xFFF00000u));
     stats.v[b * 4u]     = 0.0;
     stats.v[b * 4u + 1u] = 0.0;
     stats.v[b * 4u + 2u] = pinf;
