@@ -1,0 +1,14 @@
+# Examples that cannot pass on lavapipe (Mesa CPU software rasterizer).
+# Format: <example-dir> <reason>. Verified by a local sweep of all
+# examples under VK_ICD_FILENAMES=lvp_icd.json.
+p22-pipelinecache lavapipe does not persist pipeline caches (cache file stays ~20 bytes)
+p30-timestamp      GPU timestamp queries return implausible values on a CPU rasterizer
+p42_budget         lavapipe heap usage is not tracked per allocation
+p47_devselect      requires a non-software (discrete GPU) device
+p48_v4l2           requires a V4L2 camera device
+p60_pipelexe       VK_KHR_pipeline_executable_properties not exposed by lavapipe
+p62_subgroup       assumes a subgroup size >= 64 (reads lane 32 unconditionally)
+p64_mesh           mesh-shader rasterization produces incorrect output on lavapipe
+p73_intdot         8-bit integer dot product is not accelerated on lavapipe
+p84_datakernels    fp64 iterative lm-fit diverges numerically on lavapipe
+p88_memtypes       lavapipe exposes a single memory type, nothing to compare

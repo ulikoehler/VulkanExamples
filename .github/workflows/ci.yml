@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lavapipe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev libglfw3-dev libshaderc-dev \
+            libpng-dev libjpeg-dev libfreetype-dev libharfbuzz-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libjpeg-turbo-progs \
+            mesa-vulkan-drivers xvfb vulkan-validationlayers \
+            python3-numpy python3-pil
+
+      - name: Build all examples
+        run: bash tools/build-all.sh
+
+      - name: Run check.py suite on lavapipe
+        run: bash tools/ci-check.sh
