@@ -191,6 +191,16 @@ reference (`./app`) and benchmarked (`./app --bench`):
 | `lmFit` | batched Levenberg–Marquardt, one workgroup per curve, fp64 soft-float transcendentals |
 | `bucketStats` | per-bucket {count,sum,min,max} via fp64 SSBO atomics (`VK_EXT_shader_atomic_float{,2}`) |
 
+### Video processing & compute pipelines (distilled from [s8stab](https://github.com/ulikoehler/Super8Stabilizer))
+
+| # | Example | What it demonstrates | Post |
+|---|---------|----------------------|------|
+| 86 | `p86_nv12proc` | NV12 semi-planar video processing in compute: manual plane arithmetic, byte-packed SSBO access, subsampled chroma at half shift, sub-pixel bilinear shift with pad semantics | [How to process NV12 video frames in Vulkan compute shaders](https://techoverflow.net/2026/12/29/how-to-process-nv12-video-frames-in-vulkan-compute-shaders/) |
+| 87 | `p87_computechain` | Multi-kernel compute chains in one command buffer: compute-to-compute barriers, single-invocation assembly stage, GPU-generated control data consumed downstream, shared descriptor layout | [Multi-kernel compute chains in Vulkan](https://techoverflow.net/2026/12/29/multi-kernel-compute-chains-in-vulkan-gpu-control-data-without-host-round-trips/) |
+| 88 | `p88_memtypes` | Memory types decoded and benchmarked: HOST_CACHED vs write-combined host-visible memory — 24x read bandwidth difference, correct type selection | [Vulkan memory types explained and benchmarked](https://techoverflow.net/2026/12/29/vulkan-memory-types-explained-and-benchmarked-why-host-cached-matters/) |
+| 89 | `p89_changepoint` | Maximum-likelihood edge detection: GLRT change-point scores, parabolic sub-pixel interpolation, centroid refinement, joint edge-pair scoring — batched in compute | [Maximum-likelihood edge detection in Vulkan compute shaders](https://techoverflow.net/2026/12/29/maximum-likelihood-edge-detection-in-vulkan-compute-shaders/) |
+| 90 | `p90_vidfilter` | Vulkan compute as a streaming ffmpeg pipe filter: rawvideo stdin→stdout, reader/writer thread architecture, buffer pool recycling, persistent GPU state across frames | [Vulkan compute as an ffmpeg pipe filter](https://techoverflow.net/2026/12/29/vulkan-compute-as-an-ffmpeg-pipe-filter-streaming-video-through-compute-shaders/) |
+
 ## Sample output
 
 | | | |
