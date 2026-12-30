@@ -8,8 +8,11 @@ r = subprocess.run(build.split(), capture_output=True, text=True)
 if r.returncode:
     print(r.stderr); sys.exit("BUILD FAILED")
 
-o = subprocess.run(["./app"], check=True, capture_output=True,
-                   text=True).stdout
+r = subprocess.run(["./app"], capture_output=True, text=True)
+if r.returncode != 0:
+    print(r.stderr, file=sys.stderr)
+    sys.exit(f"app exit {r.returncode}")
+o = r.stdout
 if "SKIP" in o:
     print(o.strip()); sys.exit(0)
 assert "1024/1024 words == 0xdeadbeef" in o, o
