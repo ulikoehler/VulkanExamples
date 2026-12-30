@@ -10,6 +10,7 @@ if r.returncode:
 
 r = subprocess.run(["./app"], capture_output=True, text=True)
 if r.returncode != 0:
+    print(r.stdout)
     print(r.stderr, file=sys.stderr)
     sys.exit(f"app exit {r.returncode}")
 o = r.stdout

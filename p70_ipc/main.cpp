@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
 
         vk::ImportMemoryFdInfoKHR imp{};
         imp.setHandleType(
-               vk::ExternalMemoryHandleTypeFlagBits::eDmaBufEXT)
+               vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd)
             .setFd(fd); // import CONSUMES the fd
         // Match the parent's allocation properties — lavapipe validates
         // the import against the original memory type and fails with
