@@ -39,6 +39,15 @@ int main() {
     vkmini::Vk vk;
     vk.createInstance({});
     vk.pickPhysicalDevice();
+    // dma-buf export needs all three; some lavapipe/older drivers
+    // lack them — skip cleanly like the other capability probes.
+    for (const char* e : {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+                          VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+                          VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME})
+        if (!vk.hasDeviceExtension(e)) {
+            printf("SKIP: %s not supported\n", e);
+            return 0;
+        }
     vk.createDevice({VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
                      VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
                      VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME});

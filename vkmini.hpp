@@ -26,6 +26,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace vkmini {
@@ -53,6 +54,16 @@ struct Vk {
         ici.setPApplicationInfo(&ai)
             .setPEnabledExtensionNames(exts);
         instance = vk::createInstanceUnique(ici);
+    }
+
+    /// True if the picked physical device exposes device extension
+    /// `name`. Examples that require optional extensions should check
+    /// this and print SKIP + exit 0, like the capability probes do.
+    bool hasDeviceExtension(const char* name) const {
+        for (auto& e : phys.enumerateDeviceExtensionProperties())
+            if (name == std::string_view(e.extensionName))
+                return true;
+        return false;
     }
 
     void pickPhysicalDevice() {

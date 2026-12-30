@@ -25,6 +25,10 @@ constexpr vk::DeviceSize kSize = 4096;
 static void makeVk(vkmini::Vk& vk) {
     vk.createInstance({});
     vk.pickPhysicalDevice();
+    if (!vk.hasDeviceExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) {
+        printf("SKIP: VK_KHR_external_memory_fd not supported\n");
+        exit(0);
+    }
     vk.createDevice({VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME});
 }
 
@@ -66,6 +70,10 @@ int main(int argc, char** argv) {
         vkmini::Vk vk;
         vk.createInstance({});
         pickByUuid(vk, want);
+        if (!vk.hasDeviceExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) {
+            printf("child: SKIP: VK_KHR_external_memory_fd not supported\n");
+            return 0;
+        }
         vk.createDevice({VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME});
 
         vk::BufferCreateInfo bi{};

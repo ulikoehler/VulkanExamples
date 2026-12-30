@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: CC0-1.0
-import re, subprocess
+import re, subprocess, sys
 
 o = subprocess.run(["./app", "--headless", "out.ppm"], check=True,
                    capture_output=True, text=True).stdout
+if "SKIP" in o:
+    print(o.strip()); sys.exit(0)
 # the export itself must have succeeded
 assert re.search(r"exported dma-buf fd \d+", o), o
 assert re.search(r"selected modifier 0x[0-9a-f]+", o), o
