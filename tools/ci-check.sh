@@ -22,7 +22,9 @@ for d in p*/; do
     fi
     log="/tmp/ci-check-$d.log"
     if grep -q subprocess "$d/check.py"; then
-        if (cd "$d" && timeout 1800 python3 check.py >"$log" 2>&1); then
+        # p83's corpus verify alone takes ~25 min on lavapipe locally;
+        # GH runners are slower, so keep generous headroom.
+        if (cd "$d" && timeout 3600 python3 check.py >"$log" 2>&1); then
             pass=$((pass+1))
         else
             fail=$((fail+1)); failed="$failed $d"
