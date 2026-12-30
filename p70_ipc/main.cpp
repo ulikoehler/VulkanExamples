@@ -86,11 +86,15 @@ int main(int argc, char** argv) {
         imp.setHandleType(
                vk::ExternalMemoryHandleTypeFlagBits::eDmaBufEXT)
             .setFd(fd); // import CONSUMES the fd
+        // Match the parent's allocation properties — lavapipe validates
+        // the import against the original memory type and fails with
+        // ErrorOutOfDeviceMemory on a mismatch.
         vk::MemoryAllocateInfo ai{};
-        ai.setAllocationSize(kSize)
+        ai.setAllocationSize(req.size)
             .setMemoryTypeIndex(vk.memoryType(
                 req.memoryTypeBits,
-                vk::MemoryPropertyFlagBits::eHostVisible))
+                vk::MemoryPropertyFlagBits::eHostVisible |
+                    vk::MemoryPropertyFlagBits::eHostCoherent))
             .setPNext(&imp);
         auto mem = vk.device->allocateMemoryUnique(ai);
         vk.device->bindBufferMemory(buf.get(), mem.get(), 0);
