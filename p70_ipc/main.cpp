@@ -124,11 +124,13 @@ int main(int argc, char** argv) {
     auto req = vk.device->getBufferMemoryRequirements(buf.get());
 
     // Exportable: declare the handle type at ALLOCATION time. We want
-    // host-visible so the child can simply map + memcmp.
+    // host-visible so the child can simply map + memcmp. Only
+    // eOpaqueFd — declaring eDmaBufEXT makes lavapipe attempt a real
+    // dma-buf export, which needs a DRM render node (absent on
+    // GPU-less CI runners) and fails with ErrorOutOfDeviceMemory.
     vk::ExportMemoryAllocateInfo em{};
     em.setHandleTypes(
-        vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd |
-        vk::ExternalMemoryHandleTypeFlagBits::eDmaBufEXT);
+        vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd);
     vk::MemoryAllocateInfo ai{};
     ai.setAllocationSize(req.size)
         .setMemoryTypeIndex(vk.memoryType(
