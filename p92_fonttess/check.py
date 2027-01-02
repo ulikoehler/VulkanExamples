@@ -4,9 +4,9 @@
 # rasterize dark stroke pixels into its band on the white background,
 # and the rotated line must appear in its diagonal corridor.
 #
-# The layout pass ran on the GPU in integer nanometres, tessellation on
-# the CPU; rasterization of plain triangles without MSAA is
-# spec-deterministic, so the densities are stable across devices.
+# Layout and tessellation both ran on the GPU; rasterization of plain
+# triangles without MSAA is spec-deterministic, so the densities are
+# stable across devices.
 import sys
 
 W, H = 1280, 720
@@ -72,6 +72,10 @@ def main():
     lr = dark_in_band(data, w, 75, 85, 62, 68)
     print(f"rotated: upper-left {ul}, lower-right {lr}")
     assert ul >= 20 and lr >= 20, "rotated text missing along diagonal"
+
+    for x, y in [(382, 570), (383, 570), (406, 611), (406, 612)]:
+        i = (y * w + x) * 3
+        assert data[i] < 128, f"stroke joint gap at pixel ({x},{y})"
 
     print("OK: GPU layout + GPU tessellation render verified")
 

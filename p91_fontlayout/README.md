@@ -4,14 +4,14 @@ Stroke-font text layout computed in a **compute shader** using
 **integer nanometre** arithmetic: one invocation per text job serially
 accumulates glyph advances (the inherently serial part of typesetting)
 and emits per-glyph instances — position in nm + glyph id. The
-tessellation of stroke polylines into triangle quads still happens on
-the CPU after readback. Companion example
+tessellation of stroke polylines into segment quads with round joint
+triangles still happens on the CPU after readback. Companion example
 [`p92_fonttess`](../p92_fonttess) moves tessellation onto the GPU as
 well, eliminating the geometry round-trip entirely.
 
 ```
 text jobs + char stream  --(layout kernel, GPU)-->  glyph instances (nm)
-glyph instances          --(CPU tessellation)-->    triangle quads
+glyph instances          --(CPU tessellation)-->    joined triangles
 triangles                --(vertex-pulled draw)-->  framebuffer
 ```
 

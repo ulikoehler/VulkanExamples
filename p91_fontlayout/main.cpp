@@ -2,9 +2,9 @@
 //
 // p91_fontlayout — GPU text layout for a stroke font: the per-glyph
 // positioning pass runs as a compute shader in INTEGER NANOMETRE
-// arithmetic; tessellation (stroke polylines -> triangle quads) still
-// happens on the CPU. Companion p92 moves tessellation to the GPU as
-// well; this post isolates the layout half.
+// arithmetic; tessellation (stroke polylines -> joined triangles)
+// still happens on the CPU. Companion p92 moves tessellation to the
+// GPU as well; this post isolates the layout half.
 //
 // Why integer nanometres: KiCad-style EDA tools represent all geometry
 // as int32 nanometres, and font metrics are no exception. Integer math
@@ -22,8 +22,8 @@
 //                    accumulation over the job's characters, emits
 //                    per-glyph instances (position in nm, glyph id)
 //                    and the job's bounding box                 -> SSBO
-//   host    readback instances, tessellate strokes to quads
-//           (italic shear, rotation, pen width) on the CPU -> vertex buffer
+//   host    readback instances, tessellate strokes to quads + round
+//           joint disks (italic shear, rotation, pen width) -> vertex buffer
 //   draw    vertex-pulled triangle list, orthographic nm->pixel
 //           transform in the vertex shader
 //
@@ -354,41 +354,46 @@ int main(int argc, char** argv) {
         auto* insts =
             static_cast<const GlyphInstance*>(instB.mapped);
 
-        auto emit_quad = [&](double ax, double ay, double bx, double by,
-                             double halfw, double cosa, double sina,
-                             double ox, double oy) {
-            // segment a->b, quad extruded perpendicular by halfw
-            double dx = bx - ax, dy = by - ay;
-            double len = std::hypot(dx, dy);
-            if (len < 1e-9) {
-                // degenerate point segment: emit a small square so
-                // single-point strokes stay visible
-                dx = 1;
-                dy = 0;
-                len = 1;
+        auto emit_triangle = [&](const double t[3][2], double cosa,
+                                 double sina, double ox, double oy) {
+            int32_t X[3], Y[3];
+            for (int k = 0; k < 3; ++k) {
+                double rx = t[k][0] * cosa - t[k][1] * sina + ox;
+                double ry = t[k][0] * sina + t[k][1] * cosa + oy;
+                X[k] = int32_t(std::llround(rx));
+                Y[k] = int32_t(std::llround(ry));
             }
-            double nx = -dy / len * halfw, ny = dx / len * halfw;
-            double q[4][2] = {
-                {ax + nx, ay + ny}, {ax - nx, ay - ny},
-                {bx - nx, by - ny}, {bx + nx, by + ny},
-            };
-            auto rot = [&](double x, double y, int32_t& X, int32_t& Y) {
-                double rx = x * cosa - y * sina + ox;
-                double ry = x * sina + y * cosa + oy;
-                X = int32_t(std::llround(rx));
-                Y = int32_t(std::llround(ry));
-            };
-            int32_t X[4], Y[4];
-            for (int k = 0; k < 4; ++k)
-                rot(q[k][0], q[k][1], X[k], Y[k]);
-            // two triangles: 0,1,2  0,2,3
-            int order[6] = {0, 1, 2, 0, 2, 3};
-            for (int k = 0; k < 6; ++k) {
-                verts.push_back(X[order[k]]);
-                verts.push_back(Y[order[k]]);
+            for (int k = 0; k < 3; ++k) {
+                verts.push_back(X[k]);
+                verts.push_back(Y[k]);
             }
         };
 
+        auto emit_corner_quad = [&](const double q[4][2], double cosa,
+                                    double sina, double ox, double oy) {
+            // q0..q3 are the extruded butt-end segment corners
+            double t0[3][2] = {
+                {q[0][0], q[0][1]}, {q[1][0], q[1][1]}, {q[2][0], q[2][1]},
+            };
+            double t1[3][2] = {
+                {q[0][0], q[0][1]}, {q[2][0], q[2][1]}, {q[3][0], q[3][1]},
+            };
+            emit_triangle(t0, cosa, sina, ox, oy);
+            emit_triangle(t1, cosa, sina, ox, oy);
+        };
+
+        auto unit_normal = [](double dx, double dy, double& nx, double& ny) {
+            double len = std::hypot(dx, dy);
+            if (len < 1e-9) {
+                nx = 0.0;
+                ny = 1.0;
+                return;
+            }
+            nx = -dy / len;
+            ny = dx / len;
+        };
+
+        constexpr int kJoinSlices = 16;
         for (size_t i = 0; i < inst_total; ++i) {
             const GlyphInstance& gi = insts[i];
             const TextJob& job = jobs[gi.job];
@@ -398,24 +403,50 @@ int main(int argc, char** argv) {
             double halfw = job.size_nm / 24.0;
             for (uint32_t s = 0; s < g.stroke_count; ++s) {
                 const FontStrokeRec& st = FONT_STROKES[g.stroke_base + s];
-                for (uint32_t p = 0; p + 1 < st.point_count; ++p) {
-                    double xy[2][2];
-                    for (int k = 0; k < 2; ++k) {
-                        int16_t ux = FONT_POINTS[(st.point_base + p + k) * 2];
-                        int16_t uy =
-                            FONT_POINTS[(st.point_base + p + k) * 2 + 1];
-                        // font units -> scaled nm relative to glyph
-                        double x = double(div_round(
-                            int64_t(ux) * job.size_nm, 21)) + gi.x_nm;
-                        double y = double(div_round(
-                            int64_t(uy) * job.size_nm, 21)) + gi.y_nm;
-                        if (job.flags & kItalic)
-                            x -= y / 8.0;
-                        xy[k][0] = x;
-                        xy[k][1] = y;
+                uint32_t n = st.point_count;
+                if (n < 2)
+                    continue;
+                std::vector<double> px(n), py(n);
+                for (uint32_t p = 0; p < n; ++p) {
+                    int16_t ux = FONT_POINTS[(st.point_base + p) * 2];
+                    int16_t uy = FONT_POINTS[(st.point_base + p) * 2 + 1];
+                    // font units -> scaled nm relative to glyph
+                    double x = double(div_round(
+                        int64_t(ux) * job.size_nm, 21)) + gi.x_nm;
+                    double y = double(div_round(
+                        int64_t(uy) * job.size_nm, 21)) + gi.y_nm;
+                    if (job.flags & kItalic)
+                        x -= y / 8.0;
+                    px[p] = x;
+                    py[p] = y;
+                }
+                for (uint32_t p = 0; p + 1 < n; ++p) {
+                    double nx, ny;
+                    unit_normal(px[p + 1] - px[p], py[p + 1] - py[p], nx,
+                                ny);
+                    nx *= halfw;
+                    ny *= halfw;
+                    double q[4][2] = {
+                        {px[p] + nx, py[p] + ny},
+                        {px[p] - nx, py[p] - ny},
+                        {px[p + 1] - nx, py[p + 1] - ny},
+                        {px[p + 1] + nx, py[p + 1] + ny},
+                    };
+                    emit_corner_quad(q, cosa, sina, job.x_nm, job.y_nm);
+                }
+                for (uint32_t p = 1; p + 1 < n; ++p) {
+                    for (int k = 0; k < kJoinSlices; ++k) {
+                        double a0 = 2.0 * M_PI * k / kJoinSlices;
+                        double a1 = 2.0 * M_PI * (k + 1) / kJoinSlices;
+                        double t[3][2] = {
+                            {px[p], py[p]},
+                            {px[p] + std::cos(a0) * halfw,
+                             py[p] + std::sin(a0) * halfw},
+                            {px[p] + std::cos(a1) * halfw,
+                             py[p] + std::sin(a1) * halfw},
+                        };
+                        emit_triangle(t, cosa, sina, job.x_nm, job.y_nm);
                     }
-                    emit_quad(xy[0][0], xy[0][1], xy[1][0], xy[1][1],
-                              halfw, cosa, sina, job.x_nm, job.y_nm);
                 }
             }
         }

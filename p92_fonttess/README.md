@@ -6,17 +6,17 @@ the host never sees a single vertex:
 ```
                     ┌─────────────── one command buffer ───────────────┐
 text jobs + chars ──► layout kernel ──► tess kernel ──► finalize ──► drawIndirect
-                    │  instances(nm)    triangle quads   indirect      framebuffer
+                    │  instances(nm)    triangles         indirect      framebuffer
                     └──────────────────────────────────────────────────┘
 ```
 
 1. **layout** (as in [`p91_fontlayout`](../p91_fontlayout)): integer-nm
    advance accumulation, one invocation per text job.
 2. **tess**: one invocation per glyph instance walks the glyph's stroke
-   polylines, extrudes every segment to a quad (2 triangles), and
-   allocates vertex memory with `atomicAdd` on a global counter — one
-   atomic per 6 vertices. Italic shear, rotation and pen width all
-   happen here, on the GPU.
+   polylines, extrudes every segment to a quad (2 triangles), fills
+   internal joints with triangular disk fans, and allocates vertex
+   memory with `atomicAdd` on a global counter. Italic shear, rotation
+   and pen width all happen here, on the GPU.
 3. **finalize**: a single-invocation kernel copies the vertex counter
    into a `VkDrawIndirectCommand` buffer.
 4. `vkCmdDrawIndirect` consumes it — the vertex count itself never

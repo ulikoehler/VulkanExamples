@@ -73,6 +73,10 @@ def main():
     print(f"rotated: upper-left {ul}, lower-right {lr}")
     assert ul >= 20 and lr >= 20, "rotated text missing along diagonal"
 
+    for x, y in [(382, 570), (383, 570), (406, 611), (406, 612)]:
+        i = (y * w + x) * 3
+        assert data[i] < 128, f"stroke joint gap at pixel ({x},{y})"
+
     print("OK: GPU layout + CPU tessellation render verified")
 
 

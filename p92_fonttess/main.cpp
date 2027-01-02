@@ -10,8 +10,8 @@
 //                       per-glyph instances (position nm, glyph id)
 //   kernel 2  TESS      one invocation per glyph instance: walks the
 //                       glyph's stroke polylines, extrudes every
-//                       segment to a triangle quad (italic shear,
-//                       rotation, pen width), allocates vertex memory
+//                       segment to a triangle quad, fills joints with
+//                       triangular disk fans, allocates vertex memory
 //                       with atomicAdd on a global counter
 //   kernel 3  FINALIZE  ONE invocation: copies the vertex counter
 //                       into a VkDrawIndirectCommand buffer
@@ -23,7 +23,7 @@
 //   * Atomic vertex-memory allocation. Instances produce different
 //     triangle counts ('i' vs '@'), so the output position of each
 //     quad is unknowable ahead of time. atomicAdd on a global counter
-//     hands out contiguous 6-vertex slots; for opaque non-blended
+//     hands out contiguous vertex slots; for opaque non-blended
 //     triangle soup the nondeterministic ORDER of slots is irrelevant.
 //
 //   * GPU-generated indirect draw parameters. The total vertex count
@@ -45,6 +45,7 @@
 #include "vkmini.hpp"
 #include "fontdata.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -124,10 +125,10 @@ void main() {
 //  Kernel 2: tessellation — one invocation per glyph instance.
 //
 //  Every invocation walks its glyph's strokes serially (they are
-//  short: max 32 segments for '@' in this font) and extrudes each
-//  segment to a quad = 2 triangles = 6 vertices. Vertex memory is
-//  allocated with a single atomicAdd per segment — one atomic per 6
-//  vertices, not per vertex, keeps contention negligible.
+//  short: max 32 segments for '@' in this font), extrudes each
+//  segment to a quad and fills each internal joint with a triangle-fan
+//  disk. Vertex memory is allocated with one atomicAdd per emitted
+//  primitive block, not per vertex, keeping contention negligible.
 // ============================================================
 static const char* kTess = R"GLSL(
 #version 460
@@ -153,30 +154,54 @@ layout(set = 0, binding = 8) buffer Cnt { uint counter[]; };
 
 layout(push_constant) uniform P { uint nglyphs, first_cp, ninst; };
 
+const int kJoinSlices = 16;
+
 int div_round(int num, int den) {
     if (num >= 0) return (num + den / 2) / den;
     return -((-num + den / 2) / den);
 }
 
-// write one quad (2 triangles, 6 vertices) for segment a->b
-void emit(int base, vec2 a, vec2 b, float halfw) {
-    vec2 d = b - a;
+vec2 unit_normal(vec2 d) {
     float len = length(d);
-    if (len < 1e-9) { d = vec2(1.0, 0.0); len = 1.0; }
-    vec2 n = vec2(-d.y, d.x) / len * halfw;
-    vec2 q0 = a + n, q1 = a - n, q2 = b - n, q3 = b + n;
-    int o = base;
+    if (len < 1e-9) return vec2(0.0, 1.0);
+    return vec2(-d.y, d.x) / len;
+}
+
+vec2 world(vec2 p, float ca, float sa, vec2 origin) {
+    return vec2(p.x * ca - p.y * sa + origin.x,
+                p.x * sa + p.y * ca + origin.y);
+}
+
+void write_vertex(int vi, vec2 p) {
+    verts[vi * 2]     = int(p.x);
+    verts[vi * 2 + 1] = int(p.y);
+}
+
+// write one quad (2 triangles, 6 vertices) from precomputed corners
+void emit_quad(int base, vec2 q0, vec2 q1, vec2 q2, vec2 q3) {
     // winding is irrelevant (no culling), order: 0,1,2  0,2,3
-    int xs[6], ys[6];
-    xs[0]=int(q0.x); ys[0]=int(q0.y);
-    xs[1]=int(q1.x); ys[1]=int(q1.y);
-    xs[2]=int(q2.x); ys[2]=int(q2.y);
-    xs[3]=int(q0.x); ys[3]=int(q0.y);
-    xs[4]=int(q2.x); ys[4]=int(q2.y);
-    xs[5]=int(q3.x); ys[5]=int(q3.y);
-    for (int k = 0; k < 6; k++) {
-        verts[(o + k) * 2]     = xs[k];
-        verts[(o + k) * 2 + 1] = ys[k];
+    write_vertex(base + 0, q0);
+    write_vertex(base + 1, q1);
+    write_vertex(base + 2, q2);
+    write_vertex(base + 3, q0);
+    write_vertex(base + 4, q2);
+    write_vertex(base + 5, q3);
+}
+
+void emit_disk(int base, vec2 center, float radius, float ca, float sa,
+               vec2 origin) {
+    vec2 wc = world(center, ca, sa, origin);
+    for (int k = 0; k < kJoinSlices; k++) {
+        float a0 = 6.28318530718 * float(k) / float(kJoinSlices);
+        float a1 = 6.28318530718 * float(k + 1) / float(kJoinSlices);
+        vec2 p0 = world(center + vec2(cos(a0), sin(a0)) * radius,
+                        ca, sa, origin);
+        vec2 p1 = world(center + vec2(cos(a1), sin(a1)) * radius,
+                        ca, sa, origin);
+        int o = base + k * 3;
+        write_vertex(o + 0, wc);
+        write_vertex(o + 1, p0);
+        write_vertex(o + 2, p1);
     }
 }
 
@@ -191,28 +216,40 @@ void main() {
     float ca = cos(ang), sa = sin(ang);
     float halfw = float(job.size_nm) / 24.0;
     bool ital = (job.flags & 1u) != 0u;
+    vec2 origin = vec2(float(job.x_nm), float(job.y_nm));
 
     for (uint s = 0; s < g.stroke_count; s++) {
         StrokeRec st = strokes[g.stroke_base + s];
-        for (uint p = 0; p + 1 < st.point_count; p++) {
-            vec2 ep[2];
-            for (int k = 0; k < 2; k++) {
-                int ux = points[(st.point_base + p + k) * 2];
-                int uy = points[(st.point_base + p + k) * 2 + 1];
-                // font units -> scaled nm, glyph-local, then italic
-                // shear, then rotation + translation into world nm
-                float x = float(div_round(ux * job.size_nm, 21));
-                float y = float(div_round(uy * job.size_nm, 21));
-                x += float(gi.x_nm);
-                y += float(gi.y_nm);
-                if (ital) x -= y / 8.0;
-                ep[k] = vec2(
-                    x * ca - y * sa + float(job.x_nm),
-                    x * sa + y * ca + float(job.y_nm));
-            }
-            // allocate 6 vertices atomically and emit the quad
+        uint n = min(st.point_count, 32u);
+        if (n < 2u) continue;
+        vec2 cp[32];
+        for (uint p = 0; p < n; p++) {
+            int ux = points[(st.point_base + p) * 2];
+            int uy = points[(st.point_base + p) * 2 + 1];
+            // font units -> scaled nm, glyph-local, then italic shear
+            float x = float(div_round(ux * job.size_nm, 21));
+            float y = float(div_round(uy * job.size_nm, 21));
+            x += float(gi.x_nm);
+            y += float(gi.y_nm);
+            if (ital) x -= y / 8.0;
+            cp[p] = vec2(x, y);
+        }
+        for (uint p = 0; p + 1u < n; p++) {
+            vec2 no = unit_normal(cp[p + 1u] - cp[p]) * halfw;
+            vec2 q0 = cp[p] + no;
+            vec2 q1 = cp[p] - no;
+            vec2 q2 = cp[p + 1u] - no;
+            vec2 q3 = cp[p + 1u] + no;
+            // allocate 6 vertices atomically and emit the segment quad
             uint base = atomicAdd(counter[0], 6u);
-            emit(int(base), ep[0], ep[1], halfw);
+            emit_quad(int(base), world(q0, ca, sa, origin),
+                      world(q1, ca, sa, origin),
+                      world(q2, ca, sa, origin),
+                      world(q3, ca, sa, origin));
+        }
+        for (uint p = 1u; p + 1u < n; p++) {
+            uint base = atomicAdd(counter[0], uint(3 * kJoinSlices));
+            emit_disk(int(base), cp[p], halfw, ca, sa, origin);
         }
     }
 }
@@ -341,9 +378,25 @@ int main(int argc, char** argv) {
                        vk::MemoryPropertyFlagBits::eHostCoherent;
         auto ssbo = vk::BufferUsageFlagBits::eStorageBuffer;
 
-        // worst case: 32 segments per glyph ('@'), 6 vertices each
+        uint32_t max_segments = 0, max_joints = 0;
+        for (const FontGlyphRec& g : FONT_GLYPHS) {
+            uint32_t segments = 0, joints = 0;
+            for (uint32_t s = 0; s < g.stroke_count; ++s) {
+                uint32_t n = FONT_STROKES[g.stroke_base + s].point_count;
+                if (n > 1)
+                    segments += n - 1;
+                if (n > 2)
+                    joints += n - 2;
+            }
+            max_segments = std::max(max_segments, segments);
+            max_joints = std::max(max_joints, joints);
+        }
+        constexpr uint32_t kJoinSlices = 16;
+        vk::DeviceSize verts_per_glyph =
+            vk::DeviceSize(max_segments) * 6 +
+            vk::DeviceSize(max_joints) * kJoinSlices * 3;
         vk::DeviceSize vertcap =
-            vk::DeviceSize(inst_total) * 32 * 6 * 2 * 4;
+            vk::DeviceSize(inst_total) * verts_per_glyph * 2 * 4;
 
         vkmini::Vk::Buffer jobsB = vm.createBuffer(
             jobs.size() * sizeof(TextJob), ssbo, hostvis, true);
