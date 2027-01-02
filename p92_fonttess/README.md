@@ -42,3 +42,7 @@ python3 check.py
 ```
 
 ![screenshot](../screenshots/p92_fonttess.png)
+
+Large-text detail (20 mm glyph height):
+
+![large GPU Text rendering](../screenshots/p92_fonttess_gpu_text.png)
